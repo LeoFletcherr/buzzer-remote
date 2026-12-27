@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111214">
+<title>Buzzer Remote</title>
+<style>
+:root{--bg:#111214;--panel:#1b1d21;--line:#2c2f35;--ink:#f2f2f0;--dim:#8b8f98;--go:#f5b638;--msg:#e2553f;--ok:#4cc38a}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:16px max(4vw,14px) 32px;max-width:640px;margin-inline:auto}
+header{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+h1{font-size:22px;margin:0;flex:1}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--ok)}.dot.err{background:var(--msg)}
+#status{color:var(--dim);font-size:14px}
+h2{font-size:13px;color:var(--dim);font-weight:600;margin:20px 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+button{font:inherit;color:inherit;border:0;cursor:pointer}
+.cmd{background:var(--panel);border:2px solid var(--line);border-radius:16px;padding:14px;min-height:104px;text-align:left;display:flex;flex-direction:column;gap:4px;transition:transform .08s,border-color .15s}
+.cmd:active{transform:scale(.97)}
+.cmd .k{font-size:30px;font-weight:800;line-height:1;color:var(--go)}
+.cmd.m .k{font-size:19px;color:var(--msg)}
+.cmd .p{font-size:18px;letter-spacing:3px;color:var(--dim)}
+.cmd .l{font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd.sent{border-color:var(--ok)}.cmd.fail{border-color:var(--msg)}
+input{font:inherit;width:100%;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:11px 12px}
+input:focus,button:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+label{display:block;font-size:13px;color:var(--dim);margin:10px 0 4px}
+details{margin-top:24px;background:var(--panel);border-radius:14px;padding:12px 14px}
+summary{cursor:pointer;font-weight:600}
+.row{display:grid;grid-template-columns:2.2em 1fr;gap:8px;align-items:center;margin-top:8px}
+.row b{color:var(--go);font-size:18px;text-align:center}
+.test{margin-top:12px;background:var(--line);border-radius:10px;padding:11px 14px;min-height:44px}
+#log{list-style:none;padding:0;margin:0;font-size:14px;color:var(--dim)}
+#log li{padding:6px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+#log .bad{color:var(--msg)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>Buzzer Remote</h1>
+  <span id="status">Not set up</span>
+</header>
+
+<h2>Locations</h2>
+<div class="grid" id="locs"></div>
+
+<h2>Messages</h2>
+<div class="grid" id="msgs"></div>
+
+<details id="setup">
+  <summary>Setup</summary>
+  <label for="topic">Topic (shown under "Channel" in the Buzzer app)</label>
+  <input id="topic" placeholder="buzz-xxxxxxxxxx" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label for="server">Server</label>
+  <input id="server" value="https://ntfy.sh" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label>Location names (optional)</label>
+  <div id="names"></div>
+  <button class="test" id="test">Send test (A)</button>
+</details>
+
+<h2>Sent</h2>
+<ul id="log"><li>Nothing sent yet</li></ul>
+
+<script>
+{
+const LOCS = [
+  {k:"A", send:"A", p:"•"},
+  {k:"B", send:"B", p:"• •"},
+  {k:"C", send:"C", p:"• • •"},
+  {k:"D", send:"D", p:"━ •"},
+  {k:"E", send:"E", p:"━ • •"},
+];
+const MSGS = [
+  {k:"Wrong", send:"wrong", p:"━"},
+  {k:"Can't see", send:"can't see", p:"━ ━"},
+  {k:"Not working", send:"not working", p:"━ ━ ━"},
+];
+
+const store = {
+  get(k, d){ try { return localStorage.getItem("buzzer."+k) ?? d } catch { return d } },
+  set(k, v){ try { localStorage.setItem("buzzer."+k, v) } catch {} }
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const topic = $("topic"), server = $("server");
+server.value = store.get("server", "https://ntfy.sh");
+topic.value = store.get("topic", "");
+
+// Accepts a bare topic, "ntfy.sh/topic" or the full link, and tidies it up.
+function cleanTopic(){
+  const m = topic.value.trim().match(/^(https?:\/\/)?([^\/\s]+\.[^\/\s]+)\/([-_A-Za-z0-9]+)/);
+  if (m) {
+    server.value = (m[1] || "https://") + m[2];
+    topic.value = m[3];
+    store.set("server", server.value);
+  }
+  return topic.value.trim();
+}
+// Opening the page as Controller.html#buzz-xxxx sets the topic by itself.
+function topicFromLink(){
+  const h = location.hash.slice(1);
+  if (/^[-_A-Za-z0-9]{1,64}$/.test(h)) { topic.value = h; store.set("topic", h); }
+}
+topicFromLink();
+
+function card(c, msg){
+  const label = msg ? "" : store.get("name."+c.k, "");
+  return `<button class="cmd${msg?" m":""}" data-send="${esc(c.send)}" aria-label="Send ${esc(c.k)}">
+    <span class="k">${esc(c.k)}</span><span class="p">${c.p}</span>
+    <span class="l">${esc(label)}</span></button>`;
+}
+function render(){
+  $("locs").innerHTML = LOCS.map(c => card(c, false)).join("");
+  $("msgs").innerHTML = MSGS.map(c => card(c, true)).join("");
+}
+$("names").innerHTML = LOCS.map(c =>
+  `<div class="row"><b>${c.k}</b><input data-name="${c.k}" placeholder="e.g. Doorway" value="${esc(store.get("name."+c.k, ""))}"></div>`
+).join("");
+
+function setStatus(text, state){
+  $("status").textContent = text;
+  $("dot").className = "dot" + (state ? " " + state : "");
+}
+function updateSetupState(){
+  if (topic.value.trim()) { setStatus("Ready", ""); }
+  else { setStatus("Add topic in Setup", "err"); $("setup").open = true; }
+}
+
+const log = [];
+function addLog(text, ok){
+  log.unshift({text, ok, t: new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})});
+  log.length = Math.min(log.length, 20);
+  $("log").innerHTML = log.map(e =>
+    `<li class="${e.ok ? "" : "bad"}"><span>${esc(e.text)}${e.ok ? "" : " — failed"}</span><span>${e.t}</span></li>`).join("");
+}
+
+async function send(cmd, btn){
+  const t = cleanTopic();
+  if (t && !/^[-_A-Za-z0-9]{1,64}$/.test(t)) { setStatus("Topic has invalid characters", "err"); $("setup").open = true; return; }
+  if (!t) { setStatus("Add topic in Setup", "err"); $("setup").open = true; return; }
+  const base = server.value.trim().replace(/\/+$/, "");
+  btn && btn.classList.remove("sent", "fail");
+  try {
+    const r = await fetch(`${base}/${encodeURIComponent(t)}`, {method: "POST", body: cmd, signal: AbortSignal.timeout(8000)});
+    if (!r.ok) throw new Error(r.status === 429 ? "Too many sends, wait a moment" : "Server error " + r.status);
+    setStatus("Sent " + cmd, "ok"); addLog(cmd, true);
+    btn && btn.classList.add("sent");
+  } catch (e) {
+    setStatus(/^(Too|Server)/.test(e.message) ? e.message : "Not sent, check internet", "err"); addLog(cmd, false);
+    btn && btn.classList.add("fail");
+  }
+  btn && setTimeout(() => btn.classList.remove("sent", "fail"), 1200);
+}
+
+document.addEventListener("click", e => {
+  const b = e.target.closest(".cmd");
+  if (b) send(b.dataset.send, b);
+});
+$("test").addEventListener("click", () => send("A", null));
+topic.addEventListener("input", () => { store.set("topic", cleanTopic()); updateSetupState(); });
+window.addEventListener("hashchange", () => { topicFromLink(); updateSetupState(); });
+server.addEventListener("input", () => store.set("server", server.value.trim()));
+$("names").addEventListener("input", e => {
+  const k = e.target.dataset.name;
+  if (k) { store.set("name."+k, e.target.value); render(); }
+});
+
+render();
+updateSetupState();
+}
+</script>
+</body>
+</html>
